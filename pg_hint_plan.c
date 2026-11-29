@@ -1648,6 +1648,8 @@ parse_parentheses_Leading_in(const char *str, OuterInnerRels **outer_inner)
 {
 	List   *outer_inner_pair = NIL;
 
+	check_stack_depth();
+
 	if ((str = skip_parenthesis(str, '(')) == NULL)
 		return NULL;
 
