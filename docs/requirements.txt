@@ -10,7 +10,7 @@ babel==2.12.1
     # via
     #   sphinx
     #   sphinx-intl
-certifi==2025.1.31
+certifi==2026.10.18
     # via requests
 charset-normalizer==3.0.1
     # via requests
