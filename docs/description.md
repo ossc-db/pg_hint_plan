@@ -8,6 +8,10 @@ a SQL statement.  A hint can be specified by prefixing it with the sequence
 and parameters enclosed by parentheses and delimited by whitespaces.  Hint
 phrases can use newlines for readability.
 
+For a join between relations named `a` and `b`, use `HashJoin(a b)`.
+In `HashJoin(a, b)`, the comma is part of the first argument, `a,`.
+The latter hint can match a query that aliases the first relation as `"a,"`.
+
 In the example below, a hash join is selected as the join method while
 doing a sequential scan on `pgbench_accounts`:
 
