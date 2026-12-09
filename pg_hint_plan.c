@@ -2856,12 +2856,25 @@ set_join_config_options(JoinPathExtraData *extra,
 	extra->pgs_mask &= ~PGS_JOIN_ANY;
 	extra->pgs_mask |= PGS_FOREIGNJOIN;
 
+	/*
+	 * Materialize and Memoize remain controlled by enable_material and
+	 * enable_memoize, like in standard_planner().
+	 */
 	if (mask & ENABLE_NESTLOOP)
-		extra->pgs_mask |= PGS_NESTLOOP_PLAIN |
-			PGS_NESTLOOP_MATERIALIZE | PGS_NESTLOOP_MEMOIZE;
+	{
+		extra->pgs_mask |= PGS_NESTLOOP_PLAIN;
+		if (enable_material)
+			extra->pgs_mask |= PGS_NESTLOOP_MATERIALIZE;
+		if (enable_memoize)
+			extra->pgs_mask |= PGS_NESTLOOP_MEMOIZE;
+	}
 
 	if (mask & ENABLE_MERGEJOIN)
-		extra->pgs_mask |= PGS_MERGEJOIN_PLAIN | PGS_MERGEJOIN_MATERIALIZE;
+	{
+		extra->pgs_mask |= PGS_MERGEJOIN_PLAIN;
+		if (enable_material)
+			extra->pgs_mask |= PGS_MERGEJOIN_MATERIALIZE;
+	}
 
 	if (mask & ENABLE_HASHJOIN)
 		extra->pgs_mask |= PGS_HASHJOIN;

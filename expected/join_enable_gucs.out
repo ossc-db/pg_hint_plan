@@ -1,0 +1,201 @@
+-- Join hints with enable_material and enable_memoize
+LOAD 'pg_hint_plan';
+SET pg_hint_plan.debug_print TO on;
+SET client_min_messages TO LOG;
+SET max_parallel_workers_per_gather TO 0;
+CREATE SCHEMA join_enable_gucs;
+SET search_path TO join_enable_gucs;
+CREATE TABLE t_outer (k int);
+CREATE TABLE t_inner (k int PRIMARY KEY, v text);
+INSERT INTO t_outer SELECT g % 50 FROM generate_series(1, 10000) g;
+INSERT INTO t_inner SELECT g, 'x' FROM generate_series(0, 49) g;
+-- Append cannot restore a scan position, so a merge join with bp as inner
+-- side requires a Materialize.
+CREATE TABLE a (k int, pad text);
+CREATE INDEX ON a (k);
+CREATE TABLE bp (k int, pad text) PARTITION BY RANGE (k);
+CREATE TABLE bp1 PARTITION OF bp FOR VALUES FROM (0) TO (5);
+CREATE TABLE bp2 PARTITION OF bp FOR VALUES FROM (5) TO (10);
+CREATE INDEX ON bp (k);
+INSERT INTO a SELECT g % 10, 'a' FROM generate_series(1, 3000) g;
+INSERT INTO bp SELECT g % 10, 'b' FROM generate_series(1, 3000) g;
+ANALYZE t_outer, t_inner, a, bp;
+-- NestLoop and Materialize
+/*+ Set(enable_material off) NestLoop(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k <> t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+Set(enable_material off)
+not used hint:
+duplication hint:
+error hint:
+
+               QUERY PLAN                
+-----------------------------------------
+ Nested Loop
+   Join Filter: (t_outer.k <> t_inner.k)
+   ->  Seq Scan on t_inner
+   ->  Seq Scan on t_outer
+(4 rows)
+
+/*+ NestLoop(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k <> t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+not used hint:
+duplication hint:
+error hint:
+
+               QUERY PLAN                
+-----------------------------------------
+ Nested Loop
+   Join Filter: (t_outer.k <> t_inner.k)
+   ->  Seq Scan on t_outer
+   ->  Materialize
+         ->  Seq Scan on t_inner
+(5 rows)
+
+-- NestLoop and Memoize
+SET enable_memoize TO off;
+/*+ NestLoop(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k = t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+not used hint:
+duplication hint:
+error hint:
+
+                   QUERY PLAN                   
+------------------------------------------------
+ Nested Loop
+   ->  Seq Scan on t_outer
+   ->  Index Scan using t_inner_pkey on t_inner
+         Index Cond: (k = t_outer.k)
+(4 rows)
+
+-- Memoize hint wins over enable_memoize
+/*+ NestLoop(t_outer t_inner) Memoize(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k = t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+Memoize(t_inner t_outer)
+not used hint:
+duplication hint:
+error hint:
+
+                      QUERY PLAN                      
+------------------------------------------------------
+ Nested Loop
+   ->  Seq Scan on t_outer
+   ->  Memoize
+         Cache Key: t_outer.k
+         Cache Mode: logical
+         ->  Index Scan using t_inner_pkey on t_inner
+               Index Cond: (k = t_outer.k)
+(7 rows)
+
+RESET enable_memoize;
+-- Memoize allowed, even if enable_nestloop is off
+SET enable_nestloop TO off;
+/*+ NestLoop(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k = t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+not used hint:
+duplication hint:
+error hint:
+
+                      QUERY PLAN                      
+------------------------------------------------------
+ Nested Loop
+   ->  Seq Scan on t_outer
+   ->  Memoize
+         Cache Key: t_outer.k
+         Cache Mode: logical
+         ->  Index Scan using t_inner_pkey on t_inner
+               Index Cond: (k = t_outer.k)
+(7 rows)
+
+RESET enable_nestloop;
+-- MergeJoin and Materialize
+SET enable_sort TO off;
+SET enable_material TO off;
+/*+ MergeJoin(a bp) */
+EXPLAIN (COSTS OFF) SELECT count(*) FROM a JOIN bp ON a.k = bp.k;
+LOG:  pg_hint_plan:
+used hint:
+MergeJoin(a bp)
+not used hint:
+duplication hint:
+error hint:
+
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Aggregate
+   ->  Merge Join
+         Merge Cond: (bp.k = a.k)
+         ->  Append
+               ->  Index Only Scan using bp1_k_idx on bp1 bp_1
+               ->  Index Only Scan using bp2_k_idx on bp2 bp_2
+         ->  Index Only Scan using a_k_idx on a
+(7 rows)
+
+-- Materialize required, so the join is disabled
+/*+ MergeJoin(x y) */
+EXPLAIN (COSTS OFF) SELECT count(*) FROM bp x JOIN bp y ON x.k = y.k;
+LOG:  pg_hint_plan:
+used hint:
+MergeJoin(x y)
+not used hint:
+duplication hint:
+error hint:
+
+                             QUERY PLAN                             
+--------------------------------------------------------------------
+ Aggregate
+   ->  Merge Join
+         Disabled: true
+         Merge Cond: (x.k = y.k)
+         ->  Append
+               ->  Index Only Scan using bp1_k_idx on bp1 x_1
+               ->  Index Only Scan using bp2_k_idx on bp2 x_2
+         ->  Materialize
+               ->  Append
+                     ->  Index Only Scan using bp1_k_idx on bp1 y_1
+                     ->  Index Only Scan using bp2_k_idx on bp2 y_2
+(11 rows)
+
+RESET enable_material;
+/*+ MergeJoin(a bp) */
+EXPLAIN (COSTS OFF) SELECT count(*) FROM a JOIN bp ON a.k = bp.k;
+LOG:  pg_hint_plan:
+used hint:
+MergeJoin(a bp)
+not used hint:
+duplication hint:
+error hint:
+
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Aggregate
+   ->  Merge Join
+         Merge Cond: (a.k = bp.k)
+         ->  Index Only Scan using a_k_idx on a
+         ->  Materialize
+               ->  Append
+                     ->  Index Only Scan using bp1_k_idx on bp1 bp_1
+                     ->  Index Only Scan using bp2_k_idx on bp2 bp_2
+(8 rows)
+
+RESET enable_sort;
+DROP SCHEMA join_enable_gucs CASCADE;
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table t_outer
+drop cascades to table t_inner
+drop cascades to table a
+drop cascades to table bp
