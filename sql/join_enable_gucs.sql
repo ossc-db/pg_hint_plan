@@ -43,6 +43,12 @@ SET enable_nestloop TO off;
 /*+ NestLoop(t_outer t_inner) */
 EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k = t_inner.k;
 RESET enable_nestloop;
+-- Memoize hint allows Memoize, without forcing it
+/*+ NestLoop(t_outer t_inner) Memoize(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k <> t_inner.k;
+-- Memoize keeps the join order of Leading
+/*+ Leading((t_inner t_outer)) NestLoop(t_outer t_inner) Memoize(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k = t_inner.k;
 
 -- MergeJoin and Materialize
 SET enable_sort TO off;
