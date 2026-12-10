@@ -122,6 +122,47 @@ error hint:
 (7 rows)
 
 RESET enable_nestloop;
+-- Memoize hint allows Memoize, without forcing it
+/*+ NestLoop(t_outer t_inner) Memoize(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k <> t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+Memoize(t_inner t_outer)
+not used hint:
+duplication hint:
+error hint:
+
+               QUERY PLAN                
+-----------------------------------------
+ Nested Loop
+   Join Filter: (t_outer.k <> t_inner.k)
+   ->  Seq Scan on t_outer
+   ->  Materialize
+         ->  Seq Scan on t_inner
+(5 rows)
+
+-- Memoize keeps the join order of Leading
+/*+ Leading((t_inner t_outer)) NestLoop(t_outer t_inner) Memoize(t_outer t_inner) */
+EXPLAIN (COSTS OFF) SELECT * FROM t_outer JOIN t_inner ON t_outer.k = t_inner.k;
+LOG:  pg_hint_plan:
+used hint:
+NestLoop(t_inner t_outer)
+Leading((t_inner t_outer))
+Memoize(t_inner t_outer)
+not used hint:
+duplication hint:
+error hint:
+
+               QUERY PLAN               
+----------------------------------------
+ Nested Loop
+   Join Filter: (t_inner.k = t_outer.k)
+   ->  Seq Scan on t_inner
+   ->  Materialize
+         ->  Seq Scan on t_outer
+(5 rows)
+
 -- MergeJoin and Materialize
 SET enable_sort TO off;
 SET enable_material TO off;

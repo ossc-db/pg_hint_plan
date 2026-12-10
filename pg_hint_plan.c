@@ -4633,8 +4633,12 @@ pg_hint_plan_join_path_setup(PlannerInfo *root, RelOptInfo *joinrel,
 	{
 		memoize_hint->base.state = HINT_STATE_USED;
 
+		/* Memoize is allowed only if a nested loop is allowed */
 		if (memoize_hint->base.hint_keyword == HINT_KEYWORD_MEMOIZE)
-			extra->pgs_mask = (extra->pgs_mask & ~PGS_NESTLOOP_ANY) | PGS_NESTLOOP_MEMOIZE;
+		{
+			if (extra->pgs_mask & PGS_NESTLOOP_PLAIN)
+				extra->pgs_mask |= PGS_NESTLOOP_MEMOIZE;
+		}
 		else
 			extra->pgs_mask = extra->pgs_mask & ~PGS_NESTLOOP_MEMOIZE;
 	}
