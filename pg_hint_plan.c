@@ -420,6 +420,16 @@ typedef struct HintParser
 	HintKeyword hint_keyword;
 } HintParser;
 
+typedef struct Hypopg_plugin {
+	uint32		magic;
+	const char *(*hypo_get_index_name) (Oid indexId);
+} Hypopg_plugin;
+
+#define HYPOPG_PLUGIN_MAGIC		0x20261225
+static Hypopg_plugin **hypo_plugin_ptr = NULL;
+static bool hypo_plugin_checked = false;
+static void hypo_check_plugin(void);
+
 static bool enable_hint_table_check(bool *newval, void **extra, GucSource source);
 static void assign_enable_hint_table(bool newval, void *extra);
 
@@ -536,6 +546,8 @@ static bool check_index_match(IndexOptInfo *info,
 							  Oid relationObjectId);
 static void set_parent_index_infos(Index parent_relid, List *indexnames,
 								   PlannerInfo *root);
+
+static char *get_index_or_hypo_name(Oid indexoid);
 
 /* GUC variables */
 static bool pg_hint_plan_enable_hint = true;
@@ -3510,6 +3522,29 @@ regexpeq(const char *s1, const char *s2)
 	return DatumGetBool(result);
 }
 
+/*
+ * Check and cache the hypopg rendezvous variable.
+ */
+static void
+hypo_check_plugin(void)
+{
+	if (hypo_plugin_checked)
+		return;
+
+	hypo_plugin_ptr = (Hypopg_plugin **) find_rendezvous_variable("hypopg");
+
+	/* If we found a variable, check that it has the expected magic */
+	if ((*hypo_plugin_ptr != NULL)
+		&& (*hypo_plugin_ptr)->magic != HYPOPG_PLUGIN_MAGIC)
+	{
+		elog(WARNING, "wrong hypopg magic, disabling hypopg support (expected %x found %x)",
+			 HYPOPG_PLUGIN_MAGIC, (*hypo_plugin_ptr)->magic);
+		hypo_plugin_ptr = NULL;
+	}
+
+	hypo_plugin_checked = true;
+}
+
 
 /*
  * Filter out indexes instructed in the hint as not to be used.
@@ -3563,15 +3598,11 @@ restrict_indexes(PlannerInfo *root, ScanMethodHint *hint, RelOptInfo *rel,
 	foreach(cell, rel->indexlist)
 	{
 		IndexOptInfo *info = (IndexOptInfo *) lfirst(cell);
-		char	   *indexname = get_rel_name(info->indexoid);
+		char	   *indexname = get_index_or_hypo_name(info->indexoid);
 		ListCell   *l;
 		bool		use_index = false;
 
-		/*
-		 * Indexes without a name are not registered in the catalogs, like
-		 * hypothetical indexes, so they cannot be matched by a hint.  Discard
-		 * them.
-		 */
+		/* Ignore the index if we couldn't find its name. */
 		if (indexname == NULL)
 		{
 			unused_indexes = lappend_oid(unused_indexes, info->indexoid);
@@ -5019,7 +5050,7 @@ set_parent_index_infos(Index parent_relid,
 	foreach(l, RelationGetIndexList(parent_rel))
 	{
 		Oid			indexoid = lfirst_oid(l);
-		char	   *indexname = get_rel_name(indexoid);
+		char	   *indexname = get_index_or_hypo_name(indexoid);
 		ListCell   *lc;
 		ParentIndexInfo *parent_index_info;
 		bool		found = false;
@@ -5054,6 +5085,36 @@ set_parent_index_infos(Index parent_relid,
 	table_close(parent_rel, NoLock);
 }
 
+/*
+ * Get the name of the index with the given Oid.
+ *
+ * We first try to get it from the catalog, and if it's not a match we check if
+ * it's a hypothetical index created by hypopg with a version that exposes an
+ * index resolution function.
+ */
+static char *
+get_index_or_hypo_name(Oid indexoid)
+{
+	char	   *indexname = get_rel_name(indexoid);
+
+	if (indexname != NULL)
+		return indexname;
+
+	if (!hypo_plugin_checked)
+		hypo_check_plugin();
+
+	if (hypo_plugin_ptr != NULL && (*hypo_plugin_ptr) != NULL)
+	{
+		const char *tmp;
+		tmp = (*hypo_plugin_ptr)->hypo_get_index_name(indexoid);
+
+		if (tmp != NULL)
+			indexname = pstrdup(tmp);
+	}
+
+	return indexname;
+}
+
 static void
 process_disable_index(PlannerInfo *root, RangeTblEntry *rte, RelOptInfo *rel)
 {
@@ -5078,15 +5139,11 @@ process_disable_index(PlannerInfo *root, RangeTblEntry *rte, RelOptInfo *rel)
 	foreach(cell, rel->indexlist)
 	{
 		IndexOptInfo *info = (IndexOptInfo *) lfirst(cell);
-		char	   *indexname = get_rel_name(info->indexoid);
+		char	   *indexname = get_index_or_hypo_name(info->indexoid);
 		ListCell   *l;
 		bool		result = false;
 
-		/*
-		 * Indexes without a name are not registered in the catalogs, like
-		 * hypothetical indexes, so they cannot be matched by a hint.  Discard
-		 * them.
-		 */
+		/* Ignore the index if we couldn't find its name. */
 		if (indexname == NULL)
 			continue;
 

@@ -28,26 +28,27 @@ $$;
 
 CREATE TABLE hypopg_t1(a int, b int, c int);
 CREATE INDEX hypopg_t1_a_idx ON hypopg_t1 (a);
-SELECT regexp_replace(indexname, '<[0-9]+>', '<NNN>') AS indexname
-  FROM hypopg_create_index('CREATE INDEX hypopg_t1_b_idx ON hypopg_t1 (b)');
+SELECT indexname
+FROM hypopg_create_index('CREATE INDEX hypopg_t1_b_idx ON hypopg_t1 (b)') \gset
 
 -- Hint matching a real index discards the hypothetical index
 SELECT hypopg_explain('
 EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 hypopg_t1_a_idx) */
   FROM hypopg_t1 WHERE a = 3 AND b = 4');
 
--- scan methods, hypothetical index discarded.
-SELECT hypopg_explain('
-EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 hypopg_t1_b_idx) */
-  FROM hypopg_t1 WHERE a = 3 AND b = 4');
-SELECT hypopg_explain('
-EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 btree_hypopg_t1_b) */
-  FROM hypopg_t1 WHERE a = 3 AND b = 4');
+-- scan methods, hypothetical index discarded on older hypopg versions and
+-- selected with newer versions.
+SELECT hypopg_explain(format('
+EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 %s) */
+  FROM hypopg_t1 WHERE a = 3 AND b = 4', :'indexname'));
+SELECT hypopg_explain(format('
+EXPLAIN (COSTS OFF) SELECT /*+ IndexOnlyScan(hypopg_t1 %s) */ b
+  FROM hypopg_t1 WHERE b <= 4', :'indexname'));
 
 -- DisableIndex: hypothetical index discard
-SELECT hypopg_explain('
-EXPLAIN (COSTS OFF) SELECT /*+ DisableIndex(hypopg_t1 hypopg_t1_a_idx) */
-  FROM hypopg_t1 WHERE a = 3 AND b = 4');
+SELECT hypopg_explain(format('
+EXPLAIN (COSTS OFF) SELECT /*+ DisableIndex(hypopg_t1 %s) */
+  FROM hypopg_t1 WHERE a = 3 AND b = 4', :'indexname'));
 
 DROP FUNCTION hypopg_explain;
 DROP TABLE hypopg_t1;
