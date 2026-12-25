@@ -23,13 +23,8 @@ END;
 $$;
 CREATE TABLE hypopg_t1(a int, b int, c int);
 CREATE INDEX hypopg_t1_a_idx ON hypopg_t1 (a);
-SELECT regexp_replace(indexname, '<[0-9]+>', '<NNN>') AS indexname
-  FROM hypopg_create_index('CREATE INDEX hypopg_t1_b_idx ON hypopg_t1 (b)');
-       indexname        
-------------------------
- <NNN>btree_hypopg_t1_b
-(1 row)
-
+SELECT indexname
+FROM hypopg_create_index('CREATE INDEX hypopg_t1_b_idx ON hypopg_t1 (b)') \gset
 -- Hint matching a real index discards the hypothetical index
 SELECT hypopg_explain('
 EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 hypopg_t1_a_idx) */
@@ -41,46 +36,38 @@ EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 hypopg_t1_a_idx) */
    Filter: (b = 4)
 (3 rows)
 
--- scan methods, hypothetical index discarded.
-SELECT hypopg_explain('
-EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 hypopg_t1_b_idx) */
-  FROM hypopg_t1 WHERE a = 3 AND b = 4');
-                      hypopg_explain                       
------------------------------------------------------------
- Bitmap Heap Scan on hypopg_t1
-   Recheck Cond: ((b = 4) AND (a = 3))
-   ->  BitmapAnd
-         ->  Bitmap Index Scan on "<NNN>btree_hypopg_t1_b"
-               Index Cond: (b = 4)
-         ->  Bitmap Index Scan on hypopg_t1_a_idx
-               Index Cond: (a = 3)
-(7 rows)
+-- scan methods, hypothetical index discarded on older hypopg versions and
+-- selected with newer versions.
+SELECT hypopg_explain(format('
+EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 %s) */
+  FROM hypopg_t1 WHERE a = 3 AND b = 4', :'indexname'));
+                     hypopg_explain                     
+--------------------------------------------------------
+ Index Scan using "<NNN>btree_hypopg_t1_b" on hypopg_t1
+   Index Cond: (b = 4)
+   Filter: (a = 3)
+(3 rows)
 
-SELECT hypopg_explain('
-EXPLAIN (COSTS OFF) SELECT /*+ IndexScan(hypopg_t1 btree_hypopg_t1_b) */
-  FROM hypopg_t1 WHERE a = 3 AND b = 4');
-                      hypopg_explain                       
------------------------------------------------------------
- Bitmap Heap Scan on hypopg_t1
-   Recheck Cond: ((b = 4) AND (a = 3))
-   ->  BitmapAnd
-         ->  Bitmap Index Scan on "<NNN>btree_hypopg_t1_b"
-               Index Cond: (b = 4)
-         ->  Bitmap Index Scan on hypopg_t1_a_idx
-               Index Cond: (a = 3)
-(7 rows)
+SELECT hypopg_explain(format('
+EXPLAIN (COSTS OFF) SELECT /*+ IndexOnlyScan(hypopg_t1 %s) */ b
+  FROM hypopg_t1 WHERE b <= 4', :'indexname'));
+                       hypopg_explain                        
+-------------------------------------------------------------
+ Index Only Scan using "<NNN>btree_hypopg_t1_b" on hypopg_t1
+   Index Cond: (b <= 4)
+(2 rows)
 
 -- DisableIndex: hypothetical index discard
-SELECT hypopg_explain('
-EXPLAIN (COSTS OFF) SELECT /*+ DisableIndex(hypopg_t1 hypopg_t1_a_idx) */
-  FROM hypopg_t1 WHERE a = 3 AND b = 4');
-                   hypopg_explain                    
------------------------------------------------------
+SELECT hypopg_explain(format('
+EXPLAIN (COSTS OFF) SELECT /*+ DisableIndex(hypopg_t1 %s) */
+  FROM hypopg_t1 WHERE a = 3 AND b = 4', :'indexname'));
+               hypopg_explain               
+--------------------------------------------
  Bitmap Heap Scan on hypopg_t1
-   Recheck Cond: (b = 4)
-   Filter: (a = 3)
-   ->  Bitmap Index Scan on "<NNN>btree_hypopg_t1_b"
-         Index Cond: (b = 4)
+   Recheck Cond: (a = 3)
+   Filter: (b = 4)
+   ->  Bitmap Index Scan on hypopg_t1_a_idx
+         Index Cond: (a = 3)
 (5 rows)
 
 DROP FUNCTION hypopg_explain;
