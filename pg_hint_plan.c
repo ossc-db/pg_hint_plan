@@ -3465,6 +3465,37 @@ find_parallel_hint(PlannerInfo *root, Index relid)
 }
 
 /*
+ * Check if a Parallel hint asks for workers on any relation under the given
+ * append relation, or on any relation of the query if parent is NULL.
+ */
+static bool
+has_parallel_hint(PlannerInfo *root, RelOptInfo *parent)
+{
+	int			i;
+
+	for (i = 1; i < root->simple_rel_array_size; i++)
+	{
+		RelOptInfo *rel = root->simple_rel_array[i];
+		ParallelHint *phint;
+
+		/* Relations proven empty are not part of the plan. */
+		if (rel == NULL || IS_DUMMY_REL(rel) ||
+			(parent && !bms_is_subset(parent->relids, rel->top_parent_relids)))
+			continue;
+
+		phint = find_parallel_hint(root, i);
+		if (phint && phint->nworkers > 0)
+			return true;
+
+		/* Subqueries that were not pulled up have their own relations. */
+		if (rel->subroot && has_parallel_hint(rel->subroot, NULL))
+			return true;
+	}
+
+	return false;
+}
+
+/*
  * Find disable index hint to be applied to the given relation
  */
 static DisableIndexHint *
@@ -4796,11 +4827,11 @@ pg_hint_plan_set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 		ListCell   *lc;
 		bool		inhibit_nonparallel = false;
 
-		/* Only Parallel hints can force a parallel plan here. */
-		if (current_hint_state->num_hints[HINT_TYPE_PARALLEL] == 0)
+		if (rel->partial_pathlist == NIL)
 			return;
 
-		if (rel->partial_pathlist == NIL)
+		/* Only Parallel hints on its own relations can force parallel here. */
+		if (!rte->inh || !has_parallel_hint(root, rel))
 			return;
 
 		foreach(lc, rel->partial_pathlist)

@@ -1154,6 +1154,116 @@ error hint:
    ->  Seq Scan on p2_c3_c2 p2_8
 (19 rows)
 
+-- Parallel hints that do not ask for workers on a relation of the UNION ALL
+-- do not force a parallel plan either
+/*+Parallel(t3 2)*/
+EXPLAIN (COSTS false) SELECT c1, (SELECT count(*) FROM s1.t3) FROM (SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2) u;
+LOG:  pg_hint_plan:
+used hint:
+Parallel(t3 2 soft)
+not used hint:
+duplication hint:
+error hint:
+
+          QUERY PLAN          
+------------------------------
+ Result
+   InitPlan expr_1
+     ->  Aggregate
+           ->  Seq Scan on t3
+   ->  Append
+         ->  Seq Scan on t1
+         ->  Seq Scan on t2
+(7 rows)
+
+/*+Parallel(t1 0)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2;
+LOG:  pg_hint_plan:
+used hint:
+Parallel(t1 0 soft)
+not used hint:
+duplication hint:
+error hint:
+
+      QUERY PLAN      
+----------------------
+ Append
+   ->  Seq Scan on t1
+   ->  Seq Scan on t2
+(3 rows)
+
+/*+Parallel(no_such_table 2)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2;
+LOG:  pg_hint_plan:
+used hint:
+not used hint:
+Parallel(no_such_table 2 soft)
+duplication hint:
+error hint:
+
+      QUERY PLAN      
+----------------------
+ Append
+   ->  Seq Scan on t1
+   ->  Seq Scan on t2
+(3 rows)
+
+/*+Parallel(t1 2)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 WHERE false UNION ALL SELECT c1 FROM s1.t2 UNION ALL SELECT c1 FROM s1.t2;
+LOG:  pg_hint_plan:
+used hint:
+Parallel(t1 2 soft)
+not used hint:
+duplication hint:
+error hint:
+
+        QUERY PLAN         
+---------------------------
+ Append
+   ->  Seq Scan on t2
+   ->  Seq Scan on t2 t2_1
+(3 rows)
+
+-- Set hints only change what the planner can choose from
+/*+Set(max_parallel_workers_per_gather 4)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2;
+LOG:  pg_hint_plan:
+used hint:
+Set(max_parallel_workers_per_gather 4)
+not used hint:
+duplication hint:
+error hint:
+
+      QUERY PLAN      
+----------------------
+ Append
+   ->  Seq Scan on t1
+   ->  Seq Scan on t2
+(3 rows)
+
+-- but a Parallel hint on a relation joined in a branch does
+/*+Parallel(t3 2)*/
+EXPLAIN (COSTS false) SELECT t1.c1 FROM s1.t1 JOIN s1.t3 ON t1.c1 = t3.c1 UNION ALL SELECT c1 FROM s1.t2;
+LOG:  pg_hint_plan:
+used hint:
+Parallel(t3 2 soft)
+not used hint:
+duplication hint:
+error hint:
+
+                   QUERY PLAN                    
+-------------------------------------------------
+ Gather
+   Workers Planned: 2
+   ->  Parallel Append
+         ->  Parallel Hash Join
+               Hash Cond: (t3.c1 = t1.c1)
+               ->  Parallel Seq Scan on t3
+               ->  Parallel Hash
+                     ->  Parallel Seq Scan on t1
+         ->  Parallel Seq Scan on t2
+(9 rows)
+
 -- applies largest number of workers on merged parallel paths
 SET parallel_setup_cost to DEFAULT;
 SET parallel_tuple_cost to DEFAULT;
