@@ -170,3 +170,49 @@ drop function test_hint_state_explain;
 drop function test_hint_state_query;
 drop function test_hint_state_error;
 drop table test_hint_state;
+
+-- Queries in a function use only their own hints, whether or not query IDs
+-- are computed.
+create table test_hint_own (a int primary key);
+-- Hinted and unhinted queries, one after the other.
+create function test_hint_own_next() returns setof text language plpgsql as $$
+begin
+  for i in 1..2 loop
+    return query execute
+      'explain (costs false) select /*+ SeqScan(t) */ * from test_hint_own t where a = 1';
+    return query execute
+      'explain (costs false) select * from test_hint_own t where a = 1';
+  end loop;
+end; $$;
+-- Unhinted query, called from a hinted one.
+create function test_hint_own_nested() returns setof text language plpgsql as $$
+begin
+  return query execute
+    'explain (costs false) select * from test_hint_own t where a = 1';
+end; $$;
+-- Hinted query failing, then an unhinted one.
+create function test_hint_own_error() returns setof text language plpgsql as $$
+begin
+  begin
+    execute 'select /*+ SeqScan(t) */ 1 / 0 from test_hint_own t';
+  exception when division_by_zero then
+  end;
+  return query execute
+    'explain (costs false) select * from test_hint_own t where a = 1';
+end; $$;
+set enable_bitmapscan to off;
+set enable_seqscan to off;
+set compute_query_id = off;
+select * from test_hint_own_next();
+/*+ SeqScan(t) */ select * from test_hint_own_nested();
+select * from test_hint_own_error();
+set compute_query_id = on;
+select * from test_hint_own_next();
+/*+ SeqScan(t) */ select * from test_hint_own_nested();
+select * from test_hint_own_error();
+reset enable_bitmapscan;
+reset enable_seqscan;
+drop function test_hint_own_next;
+drop function test_hint_own_nested;
+drop function test_hint_own_error;
+drop table test_hint_own;

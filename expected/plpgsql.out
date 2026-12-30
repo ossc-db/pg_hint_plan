@@ -1004,3 +1004,146 @@ drop function test_hint_state_explain;
 drop function test_hint_state_query;
 drop function test_hint_state_error;
 drop table test_hint_state;
+-- Queries in a function use only their own hints, whether or not query IDs
+-- are computed.
+create table test_hint_own (a int primary key);
+-- Hinted and unhinted queries, one after the other.
+create function test_hint_own_next() returns setof text language plpgsql as $$
+begin
+  for i in 1..2 loop
+    return query execute
+      'explain (costs false) select /*+ SeqScan(t) */ * from test_hint_own t where a = 1';
+    return query execute
+      'explain (costs false) select * from test_hint_own t where a = 1';
+  end loop;
+end; $$;
+-- Unhinted query, called from a hinted one.
+create function test_hint_own_nested() returns setof text language plpgsql as $$
+begin
+  return query execute
+    'explain (costs false) select * from test_hint_own t where a = 1';
+end; $$;
+-- Hinted query failing, then an unhinted one.
+create function test_hint_own_error() returns setof text language plpgsql as $$
+begin
+  begin
+    execute 'select /*+ SeqScan(t) */ 1 / 0 from test_hint_own t';
+  exception when division_by_zero then
+  end;
+  return query execute
+    'explain (costs false) select * from test_hint_own t where a = 1';
+end; $$;
+set enable_bitmapscan to off;
+set enable_seqscan to off;
+set compute_query_id = off;
+select * from test_hint_own_next();
+LOG:  pg_hint_plan:
+used hint:
+SeqScan(t)
+not used hint:
+duplication hint:
+error hint:
+
+CONTEXT:  SQL statement "explain (costs false) select /*+ SeqScan(t) */ * from test_hint_own t where a = 1"
+PL/pgSQL function test_hint_own_next() line 4 at RETURN QUERY
+LOG:  pg_hint_plan:
+used hint:
+SeqScan(t)
+not used hint:
+duplication hint:
+error hint:
+
+CONTEXT:  SQL statement "explain (costs false) select /*+ SeqScan(t) */ * from test_hint_own t where a = 1"
+PL/pgSQL function test_hint_own_next() line 4 at RETURN QUERY
+                     test_hint_own_next                      
+-------------------------------------------------------------
+ Seq Scan on test_hint_own t
+   Filter: (a = 1)
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+ Seq Scan on test_hint_own t
+   Filter: (a = 1)
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+(8 rows)
+
+/*+ SeqScan(t) */ select * from test_hint_own_nested();
+LOG:  pg_hint_plan:
+used hint:
+not used hint:
+SeqScan(t)
+duplication hint:
+error hint:
+
+                    test_hint_own_nested                     
+-------------------------------------------------------------
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+(2 rows)
+
+select * from test_hint_own_error();
+                     test_hint_own_error                     
+-------------------------------------------------------------
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+(2 rows)
+
+set compute_query_id = on;
+select * from test_hint_own_next();
+LOG:  pg_hint_plan:
+used hint:
+SeqScan(t)
+not used hint:
+duplication hint:
+error hint:
+
+CONTEXT:  SQL statement "explain (costs false) select /*+ SeqScan(t) */ * from test_hint_own t where a = 1"
+PL/pgSQL function test_hint_own_next() line 4 at RETURN QUERY
+LOG:  pg_hint_plan:
+used hint:
+SeqScan(t)
+not used hint:
+duplication hint:
+error hint:
+
+CONTEXT:  SQL statement "explain (costs false) select /*+ SeqScan(t) */ * from test_hint_own t where a = 1"
+PL/pgSQL function test_hint_own_next() line 4 at RETURN QUERY
+                     test_hint_own_next                      
+-------------------------------------------------------------
+ Seq Scan on test_hint_own t
+   Filter: (a = 1)
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+ Seq Scan on test_hint_own t
+   Filter: (a = 1)
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+(8 rows)
+
+/*+ SeqScan(t) */ select * from test_hint_own_nested();
+LOG:  pg_hint_plan:
+used hint:
+not used hint:
+SeqScan(t)
+duplication hint:
+error hint:
+
+                    test_hint_own_nested                     
+-------------------------------------------------------------
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+(2 rows)
+
+select * from test_hint_own_error();
+                     test_hint_own_error                     
+-------------------------------------------------------------
+ Index Only Scan using test_hint_own_pkey on test_hint_own t
+   Index Cond: (a = 1)
+(2 rows)
+
+reset enable_bitmapscan;
+reset enable_seqscan;
+drop function test_hint_own_next;
+drop function test_hint_own_nested;
+drop function test_hint_own_error;
+drop table test_hint_own;
