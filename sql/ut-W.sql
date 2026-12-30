@@ -173,6 +173,32 @@ EXPLAIN (COSTS false) SELECT id FROM p1 UNION ALL SELECT id FROM p2;
 /*+Set(max_parallel_workers_per_gather 1)*/
 EXPLAIN (COSTS false) SELECT id FROM p1 UNION ALL SELECT id FROM p2;
 
+-- hints unrelated to parallelism do not force a parallel plan
+SET parallel_setup_cost to DEFAULT;
+SET parallel_tuple_cost to DEFAULT;
+SET max_parallel_workers_per_gather to 8;
+/*+Set(jit off)*/
+EXPLAIN (COSTS false) SELECT id FROM p1 UNION ALL SELECT id FROM p2;
+/*+IndexScan(no_such_table)*/
+EXPLAIN (COSTS false) SELECT id FROM p1 UNION ALL SELECT id FROM p2;
+
+-- Parallel hints that do not ask for workers on a relation of the UNION ALL
+-- do not force a parallel plan either
+/*+Parallel(t3 2)*/
+EXPLAIN (COSTS false) SELECT c1, (SELECT count(*) FROM s1.t3) FROM (SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2) u;
+/*+Parallel(t1 0)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2;
+/*+Parallel(no_such_table 2)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2;
+/*+Parallel(t1 2)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 WHERE false UNION ALL SELECT c1 FROM s1.t2 UNION ALL SELECT c1 FROM s1.t2;
+-- Set hints only change what the planner can choose from
+/*+Set(max_parallel_workers_per_gather 4)*/
+EXPLAIN (COSTS false) SELECT c1 FROM s1.t1 UNION ALL SELECT c1 FROM s1.t2;
+-- but a Parallel hint on a relation joined in a branch does
+/*+Parallel(t3 2)*/
+EXPLAIN (COSTS false) SELECT t1.c1 FROM s1.t1 JOIN s1.t3 ON t1.c1 = t3.c1 UNION ALL SELECT c1 FROM s1.t2;
+
 -- applies largest number of workers on merged parallel paths
 SET parallel_setup_cost to DEFAULT;
 SET parallel_tuple_cost to DEFAULT;
