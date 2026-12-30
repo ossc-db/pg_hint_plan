@@ -124,3 +124,49 @@ table test_hint_tab;
 drop procedure test_hint_transaction;
 drop function test_hint_queries;
 drop table test_hint_tab;
+
+-- A query keeps its hints if functions run other queries, or catch errors,
+-- while it is planned.
+create table test_hint_state (a int primary key);
+create function test_hint_state_error(x int) returns int
+language plpgsql immutable as $$
+begin
+  begin
+    perform 1 / 0;
+  exception when division_by_zero then
+  end;
+  return x;	-- not planned, unlike other expressions
+end; $$;
+create function test_hint_state_query() returns int
+language plpgsql immutable as $$
+begin
+  execute 'select 1';
+  return 1;
+end; $$;
+-- Shows the plan of a query without hints, planned while planning another.
+create function test_hint_state_explain() returns void language plpgsql as $$
+declare r text;
+begin
+  for r in execute 'explain (costs false)
+    select * from test_hint_state t where a = test_hint_state_query()'
+  loop
+    raise notice '%', r;
+  end loop;
+end; $$;
+create function test_hint_state_nested() returns int
+language plpgsql immutable as $$
+begin
+  perform test_hint_state_explain();
+  return 1;
+end; $$;
+set enable_bitmapscan to off;
+/*+ SeqScan(t) */ explain (costs false)
+  select * from test_hint_state t where a = test_hint_state_error(1);
+/*+ SeqScan(t) */ explain (costs false)
+  select * from test_hint_state t where a = test_hint_state_nested();
+reset enable_bitmapscan;
+drop function test_hint_state_nested;
+drop function test_hint_state_explain;
+drop function test_hint_state_query;
+drop function test_hint_state_error;
+drop table test_hint_state;

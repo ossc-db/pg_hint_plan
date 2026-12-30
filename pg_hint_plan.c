@@ -3089,6 +3089,7 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 	PlannedStmt *result;
 	HintState  *hstate;
 	const char *prev_hint_str = NULL;
+	HintState  *prev_hint_state = current_hint_state;
 
 	/*
 	 * Use standard planner if pg_hint_plan is disabled or current nesting
@@ -3272,6 +3273,7 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 		recurse_level--;
 		AtEOXact_GUC(true, save_nestlevel);
 		pop_hint();
+		current_hint_state = prev_hint_state;
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
@@ -3282,6 +3284,7 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 	 */
 	AtEOXact_GUC(true, save_nestlevel);
 	pop_hint();
+	current_hint_state = prev_hint_state;
 
 	return result;
 
@@ -3295,16 +3298,24 @@ standard_planner_proc:
 		msgqno = qno;
 	}
 	current_hint_state = NULL;
-	if (prev_planner)
-		result = (*prev_planner) (parse, query_string,
-								  cursorOptions, boundParams, es);
-	else
-		result = standard_planner(parse, query_string,
-								  cursorOptions, boundParams, es);
-
-	/* The upper-level planner still needs the current hint state */
-	if (HintStateStack != NIL)
-		current_hint_state = (HintState *) lfirst(list_head(HintStateStack));
+	PG_TRY();
+	{
+		if (prev_planner)
+			result = (*prev_planner) (parse, query_string,
+									  cursorOptions, boundParams, es);
+		else
+			result = standard_planner(parse, query_string,
+									  cursorOptions, boundParams, es);
+	}
+	PG_FINALLY();
+	{
+		/*
+		 * The upper-level planner still needs its hint state, even after an
+		 * error as a function could catch it.
+		 */
+		current_hint_state = prev_hint_state;
+	}
+	PG_END_TRY();
 
 	return result;
 }
