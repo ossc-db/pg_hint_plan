@@ -4796,6 +4796,10 @@ pg_hint_plan_set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 		ListCell   *lc;
 		bool		inhibit_nonparallel = false;
 
+		/* Only Parallel hints can force a parallel plan here. */
+		if (current_hint_state->num_hints[HINT_TYPE_PARALLEL] == 0)
+			return;
+
 		if (rel->partial_pathlist == NIL)
 			return;
 
