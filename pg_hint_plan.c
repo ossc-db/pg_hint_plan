@@ -3053,9 +3053,12 @@ pg_hint_plan_post_parse_analyze(ParseState *pstate, Query *query,
 	if (!pg_hint_plan_enable_hint || hint_inhibit_level > 0)
 		return;
 
+	/* The planner hook looks for the hints of queries in plpgsql functions */
+	if (plpgsql_recurse_level > 0)
+		return;
+
 	/* always retrieve hint from the top-level query string */
-	if (plpgsql_recurse_level == 0)
-		current_hint_retrieved = false;
+	current_hint_retrieved = false;
 
 	/*
 	 * Query jumbling is possible with utility queries in PostgreSQL 16 and
@@ -3089,6 +3092,7 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 	PlannedStmt *result;
 	HintState  *hstate;
 	const char *prev_hint_str = NULL;
+	HintState  *prev_hint_state = current_hint_state;
 
 	/*
 	 * Use standard planner if pg_hint_plan is disabled or current nesting
@@ -3112,27 +3116,17 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 	}
 
 	/*
-	 * SQL commands invoked in plpgsql functions may also have hints. In that
-	 * case override the upper level hint by the new hint.
+	 * SQL commands invoked in plpgsql functions use only their own hints, so
+	 * always look for them again.  What is stored may be from another query.
 	 */
 	if (plpgsql_recurse_level > 0)
-	{
-		const char *tmp_hint_str = current_hint_str;
-
-		/* don't let get_current_hint_string free this string */
-		current_hint_str = NULL;
-
 		current_hint_retrieved = false;
 
-		get_current_hint_string(parse, query_string);
+	get_current_hint_string(parse, query_string);
 
-		if (current_hint_str == NULL)
-			current_hint_str = tmp_hint_str;
-		else if (tmp_hint_str != NULL)
-			pfree((void *) tmp_hint_str);
-	}
-	else
-		get_current_hint_string(parse, query_string);
+	/* Do not let the top-level query use what was found for this one */
+	if (plpgsql_recurse_level > 0)
+		current_hint_retrieved = false;
 
 	/* No hints, go the normal way */
 	if (!current_hint_str)
@@ -3272,6 +3266,7 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 		recurse_level--;
 		AtEOXact_GUC(true, save_nestlevel);
 		pop_hint();
+		current_hint_state = prev_hint_state;
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
@@ -3282,6 +3277,7 @@ pg_hint_plan_planner(Query *parse, const char *query_string, int cursorOptions,
 	 */
 	AtEOXact_GUC(true, save_nestlevel);
 	pop_hint();
+	current_hint_state = prev_hint_state;
 
 	return result;
 
@@ -3295,16 +3291,24 @@ standard_planner_proc:
 		msgqno = qno;
 	}
 	current_hint_state = NULL;
-	if (prev_planner)
-		result = (*prev_planner) (parse, query_string,
-								  cursorOptions, boundParams, es);
-	else
-		result = standard_planner(parse, query_string,
-								  cursorOptions, boundParams, es);
-
-	/* The upper-level planner still needs the current hint state */
-	if (HintStateStack != NIL)
-		current_hint_state = (HintState *) lfirst(list_head(HintStateStack));
+	PG_TRY();
+	{
+		if (prev_planner)
+			result = (*prev_planner) (parse, query_string,
+									  cursorOptions, boundParams, es);
+		else
+			result = standard_planner(parse, query_string,
+									  cursorOptions, boundParams, es);
+	}
+	PG_FINALLY();
+	{
+		/*
+		 * The upper-level planner still needs its hint state, even after an
+		 * error as a function could catch it.
+		 */
+		current_hint_state = prev_hint_state;
+	}
+	PG_END_TRY();
 
 	return result;
 }
